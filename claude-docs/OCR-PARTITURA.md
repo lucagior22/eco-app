@@ -4,6 +4,32 @@ Funcionamiento técnico de la detección de acordes. Complementa la entrada de `
 
 ---
 
+## Implementación actual (desde 2026-12-06): Gemini
+
+Tesseract se reemplazó por Gemini porque Vercel no tiene binarios de sistema (ver `DECISIONS.md`, "`/partitura` pasa a Gemini"). Las secciones de abajo describen el pipeline anterior y quedan como evidencia del proceso.
+
+```
+captura de cámara (1920 ideal) o archivo subido
+  └─ cliente: si es imagen > 4 MB → canvas a 2000 px, JPEG 0,85 (límite de 4,5 MB de Vercel)
+  └─ cliente: si sigue > 4 MB (PDF grande) → error narrado, no se envía
+       └─ /api/ocr: imagen o PDF inline → Gemini (GEMINI_MODEL, temperature 0, JSON con schema { chords: string[] })
+            └─ CHORD_RE → valida contra CHORD_QUALITIES (red de seguridad)
+                 → { chords: string[], rawText: string }   (rawText = lista cruda del modelo)
+```
+
+Puntos del prompt (en `app/api/ocr/route.ts`):
+
+- **Solo cifrado.** Ignora notas del pentagrama (no infiere armonía), título, letra, dinámicas, digitaciones, números de compás, letras de ensayo ("A", "B" en recuadro), diagramas y leyendas de "acordes usados", `N.C.`, `%`, `x2`.
+- **Orden de lectura y sin deduplicar**, igual que con Tesseract. Las repeticiones escritas no se expanden.
+- **Cifrado latino → americano** (Do→C … Si→B).
+- **Vocabulario cerrado:** los sufijos permitidos se interpolan desde `CHORD_QUALITIES`. Una extensión fuera de la lista se recorta a la calidad base (`Bm7b5` → `Bm7`, `C7#9` → `C7`). La lectura se sigue anunciando como aproximada en la UI.
+- **Ante la duda, omitir.** Un acorde inventado es peor que uno faltante para quien no puede verificar.
+- **PDF:** se leen todas las páginas, en orden.
+
+Errores de la API (cuota, clave, conexión, modelo inexistente) se traducen a mensajes narrables, con el mismo criterio que `/api/pedal/detect`.
+
+---
+
 ## Qué problema resuelve
 
 Un guitarrista ciego necesita saber qué acordes tiene que tocar. En los formatos que usa un guitarrista —lead sheets, cancioneros, real books— esos acordes están impresos como **texto** sobre el pentagrama: `Am`, `F`, `C`, `G7`. Leerlos es reconocimiento de texto.

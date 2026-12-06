@@ -27,7 +27,7 @@ Las dos pantallas marcadas con 🚧 están implementadas de punta a punta, pero 
 | PWA             | @serwist/next                          |
 | Pitch detection | pitchfinder (algoritmo YIN, Web Audio) |
 | TTS             | Web Speech API nativo                  |
-| OCR de cifrado  | Tesseract vía child_process            |
+| OCR de cifrado  | Gemini (`@google/genai`), server-side  |
 | Visión de perillas | Gemini (`@google/genai`), server-side |
 | Estado global   | React Context                          |
 | Persistencia    | localStorage                           |
@@ -63,23 +63,23 @@ Copiar `.env.local.example` a `.env.local` y completar:
 | Variable | Requerida | Para qué |
 | --- | --- | --- |
 | `NEXT_PUBLIC_APP_URL` | sí | URL pública (manifest de la PWA y metadatos). |
-| `GEMINI_API_KEY` | solo para `/pedal` | Detección de perillas. Se obtiene gratis en [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Es una clave de servidor: **nunca** prefijarla con `NEXT_PUBLIC_`. |
-| `GEMINI_MODEL` | no | Modelo multimodal. Default `gemini-2.5-flash`. |
+| `GEMINI_API_KEY` | para `/pedal` y `/partitura` | Detección de perillas y lectura del cifrado. Se obtiene gratis en [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Es una clave de servidor: **nunca** prefijarla con `NEXT_PUBLIC_`. |
+| `GEMINI_MODEL` | no | Modelo multimodal. Default `gemini-3.5-flash-lite`. |
 
-Sin `GEMINI_API_KEY` la app arranca y funciona normalmente; solo `/pedal` responde con un mensaje narrado explicando que el servicio no está disponible.
+Sin `GEMINI_API_KEY` la app arranca y funciona normalmente; solo `/pedal` y `/partitura` responden con un mensaje narrado explicando que el servicio no está disponible.
 
-El `Dockerfile` instala las dependencias de sistema que necesita el OCR de partitura: `tesseract-ocr` y `poppler-utils`.
+La app no depende de ningún binario de sistema: el `Dockerfile` solo instala dependencias npm.
 
 ## Privacidad y procesamiento de datos
 
 Casi todo se procesa **en el dispositivo**, sin salir a internet: el afinador (Web Audio + pitchfinder), el metrónomo, el narrador (Web Speech API) y las preferencias (`localStorage`). La app es instalable como PWA y esas funciones andan sin conexión.
 
-Hay dos excepciones, ambas en el servidor de la propia app:
+Hay dos excepciones, que pasan por el servidor de la app hacia un tercero:
 
-- **`/partitura`** manda la foto o el PDF al servidor, donde Tesseract lo procesa localmente. La imagen no sale de la infraestructura de la app.
+- **`/partitura`** manda la foto o el PDF de la partitura a la **API de Gemini, de Google**, para leer el cifrado. Aplican las mismas condiciones que en `/pedal`.
 - **`/pedal`** manda las fotos del pedal a la **API de Gemini, de Google**. Las imágenes salen del dispositivo y de la infraestructura de la app hacia un tercero, y en el tier gratuito de Gemini Google puede usar los datos enviados para mejorar sus modelos. Sin conexión a internet, esta pantalla no funciona.
 
-Esa excepción es deliberada: el detector local anterior no alcanzaba una precisión usable (ver `DECISIONS.md`, 2026-08-18). Las funciones críticas en vivo —afinador y metrónomo— siguen siendo 100 % locales.
+Esas excepciones son deliberadas: los detectores locales anteriores (OpenCV y Tesseract) no alcanzaban una precisión usable y no corren en Vercel (ver `DECISIONS.md`, 2026-08-18). Las funciones críticas en vivo —afinador y metrónomo— siguen siendo 100 % locales.
 
 ## Accesibilidad
 

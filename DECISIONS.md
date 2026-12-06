@@ -8,6 +8,25 @@ el código se reemplaza `Pendiente` por la fecha y se elimina la línea de estad
 
 ---
 
+## 2026-12-06 — `/partitura` pasa a Gemini (reemplaza a Tesseract)
+
+**Decisión:** `/api/ocr` deja de invocar `tesseract` y `pdftoppm` y pasa a leer el cifrado con **Gemini**, con el mismo SDK (`@google/genai`), la misma `GEMINI_API_KEY` y el mismo `GEMINI_MODEL` que `/pedal`. El contrato de la respuesta (`{ chords, rawText }`) no cambia, así que la UI de `/partitura` tampoco. Se quitan `tesseract-ocr` y `poppler-utils` del `Dockerfile`, que ya no instala ningún paquete de sistema.
+
+**Razones:**
+- **Vercel no tiene los binarios.** Con el hosting en Vercel, `/partitura` fallaba siempre en producción (problema abierto de la entrada de hosting). Una llamada de red desde la route es lo que Vercel corre bien; es el mismo razonamiento que llevó `/pedal` a Gemini.
+- **Precisión sobre fotos de celular.** Tesseract funcionaba sobre la hoja sintética (16/16) pero confundía y omitía acordes en fotos reales. Un modelo multimodal tolera perspectiva, sombras y cifrado manuscrito, y entiende el contexto: distingue un acorde de una letra de ensayo o de un número de compás.
+- **PDF nativo.** Gemini lee PDF directamente, así que desaparece la rasterización y se leen todas las páginas, no solo la primera.
+
+**Cómo se controla lo que dice el modelo:** el prompt (en `app/api/ocr/route.ts`) restringe la tarea a cifrado, enumera lo que hay que ignorar (notas del pentagrama, letras de ensayo, diagramas de acordes, N.C., repeticiones), convierte cifrado latino a americano y obliga a usar solo los sufijos de `CHORD_QUALITIES`, que se interpolan desde `lib/chords.ts` para que prompt y narrador no se desincronicen. Ante la duda, el modelo omite en vez de adivinar. Se conserva `CHORD_RE` como red de seguridad: lo que no matchee no llega a la voz.
+
+**Límite de Vercel:** las funciones rechazan requests de más de 4,5 MB. Las fotos de la cámara pesan ~1 MB, pero una foto de galería puede pesar 5-10 MB: el cliente achica a 2000 px de lado mayor las imágenes de más de 4 MB, y un PDF que siga superando el límite se rechaza con un mensaje narrado.
+
+**Costo:** las fotos de partituras también salen hacia Google, con las mismas condiciones del tier gratuito que `/pedal`. Se declara en `/informacion` y en el `README.md`. La cuota gratuita queda compartida entre las dos pantallas.
+
+**Pendiente de validación:** la precisión con fotos reales no está medida todavía.
+
+---
+
 ## 2026-08-18 — Hosting en Vercel (reemplaza a Railway) y el `Dockerfile` deja de usarse en producción
 
 **Decisión:** la app se hostea en **Vercel**, que construye el proyecto Next.js de forma nativa. Reemplaza a Railway como entorno de hosting principal (ver entrada del 2026-06-30). El `Dockerfile` y el `docker-compose.yml` se conservan para desarrollo y para autohospedaje, pero **no participan del deploy de producción**.
@@ -18,7 +37,7 @@ Railway dejó de ser viable por agotamiento de los créditos del plan gratuito d
 **La consecuencia que importa: Vercel ignora el `Dockerfile`.** Todo lo que ese archivo instala —binarios de sistema invocados por `child_process`— no existe en producción. Esto vuelve retroactivamente visible un problema que el deploy de Railway ocultaba:
 
 - **`/pedal` no podía funcionar en producción con el detector OpenCV.** Dependía de `python3` y `opencv-python-headless`, ausentes en Vercel. La migración a Gemini (entrada siguiente) no solo mejora la precisión: es lo que hace que la pantalla exista en el deploy, porque una llamada de red desde una route de Next.js es precisamente lo que Vercel corre bien.
-- **`/api/ocr` está roto en producción por la misma causa.** Hace `execFile('tesseract', ...)` y ese binario no está en Vercel, así que `/partitura` falla en el deploy aunque funcione en desarrollo. Queda registrado como problema abierto: la solución probablemente sea análoga a la de `/pedal` (resolver el OCR con un servicio en vez de un binario local), pero no se abordó en esta iteración.
+- **`/api/ocr` está roto en producción por la misma causa.** Hace `execFile('tesseract', ...)` y ese binario no está en Vercel, así que `/partitura` falla en el deploy aunque funcione en desarrollo. Resuelto el 2026-12-06: el OCR también pasó a Gemini (ver entrada "`/partitura` pasa a Gemini").
 
 La lección de arquitectura es que **la elección de plataforma de deploy determina qué técnicas de implementación son viables**, y que invocar binarios del sistema vía `child_process` —cómodo en un contenedor propio— es una dependencia de infraestructura que no sobrevive a un cambio de hosting.
 

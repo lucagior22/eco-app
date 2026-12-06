@@ -62,7 +62,8 @@ const SECTIONS: readonly InfoSection[] = [
     title: 'Leer partitura',
     body: [
       'Convierte la foto de una partitura o de un cifrado en una lista de acordes que podés escuchar.',
-      'Podés sacar una foto con la cámara o subir un archivo de imagen que ya tengas.',
+      'Podés sacar una foto con la cámara o subir un archivo de imagen o PDF que ya tengas.',
+      'Necesita conexión a internet: la imagen se envía a un servicio de análisis de imágenes de Google para leer los acordes.',
       'La app narra el estado del proceso mientras analiza la imagen, y después lee los acordes detectados en orden.',
       'Funciona mejor con cifrado de acordes escrito con letras, como Do, Re o Am, que con notación musical impresa. Si la foto está movida o con poca luz, puede no detectar nada: la app te lo dice en vez de inventar un resultado.',
     ],
@@ -82,7 +83,7 @@ const SECTIONS: readonly InfoSection[] = [
       'Usa la cámara para reconocer un pedal de efecto y describir la posición de sus perillas.',
       'Enfocá el pedal de frente, a unos veinte centímetros, con buena luz. La app va narrando indicaciones para acomodar la toma.',
       'Cuando no está segura de lo que ve, lo dice explícitamente en vez de arriesgar una respuesta equivocada. Si eso pasa, no es un error tuyo: probá cambiando la distancia, el ángulo o la iluminación.',
-      'Esta es la única pantalla que necesita conexión a internet: las fotos del pedal se envían a un servicio de análisis de imágenes de Google para poder leer las perillas. El resto de la app funciona sin conexión y sin enviar nada.',
+      'Esta pantalla necesita conexión a internet: las fotos del pedal se envían a un servicio de análisis de imágenes de Google para poder leer las perillas.',
     ],
   },
   {
@@ -110,8 +111,8 @@ const SECTIONS: readonly InfoSection[] = [
     title: 'Preguntas frecuentes',
     body: [
       '¿Por qué no escucho nada al abrir la app? Los navegadores no dejan que una página hable antes de que la toques. La primera locución queda guardada y sale apenas tocás la pantalla o presionás una tecla.',
-      '¿Necesito internet? Para usar el afinador, el metrónomo y los ajustes, no. Leer una partitura sí necesita conexión, porque el análisis de la imagen se hace en el servidor.',
-      '¿Se guarda mi voz, mis fotos o mi audio? No. El audio del micrófono se procesa en tu propio dispositivo y no se envía a ningún lado. Las fotos de partituras se analizan y se descartan.',
+      '¿Necesito internet? Para usar el afinador, el metrónomo y los ajustes, no. Leer una partitura y detectar un pedal sí necesitan conexión, porque la imagen se analiza con un servicio de Google.',
+      '¿Se guarda mi voz, mis fotos o mi audio? No. El audio del micrófono se procesa en tu propio dispositivo y no se envía a ningún lado. Las fotos de partituras y de pedales se envían a Google para analizarlas; la app no las guarda.',
       '¿Puedo usar Eco con mi lector de pantalla? Sí. La app está construida con HTML semántico y ARIA, y su narrador propio se coordina con el lector para no hablar los dos encima.',
       '¿Cómo vuelvo a ver el mensaje de bienvenida? Se muestra una sola vez por dispositivo. Esta pantalla contiene la misma información, ampliada.',
       '¿Por qué el afinador dice una cuerda que no toqué? Puede pasar si hay ruido de fondo o si dos cuerdas suenan juntas. Elegí la cuerda que querés afinar en la fila de cuerdas para que la detección se concentre en ella.',

@@ -1,204 +1,158 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { execFile } from 'child_process'
-import { writeFile, unlink, readFile } from 'fs/promises'
-import { tmpdir } from 'os'
-import { join } from 'path'
-import { promisify } from 'util'
+import { GoogleGenAI, Type, createPartFromBase64 } from '@google/genai'
 import { CHORD_QUALITIES } from '@/lib/chords'
 
-const execFileAsync = promisify(execFile)
+// La lectura del cifrado la hace un modelo multimodal (Gemini) y no Tesseract:
+// Tesseract y pdftoppm son binarios del sistema que Vercel no tiene, y sobre
+// fotos de celular Tesseract confundía y omitía acordes. Mismo SDK, clave y
+// modelo que /api/pedal/detect. Ver DECISIONS.md y claude-docs/OCR-PARTITURA.md.
+const MODEL = process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite'
 
-// Tesseract sobre una imagen ya binarizada internamente es cuestión de
-// segundos, no de minutos (oemer pedía 3-5 min y no detectaba cifrado).
+// Por debajo del corte del cliente (35 s en PartituraContent) a propósito: así
+// el servidor responde con su mensaje de error real antes de que el cliente aborte.
 const TIMEOUT_MS = 30_000
-
-// Caracteres que Tesseract tiene permitido emitir. El cifrado de acordes usa
-// un alfabeto chico y cerrado: fundamentales A-G, alteraciones # y b, las
-// letras de los sufijos de calidad (maj, min, dim, aug, sus, add, m, M),
-// dígitos de las tensiones y "/" del bajo invertido.
-// La whitelist no rechaza: fuerza a Tesseract a elegir SIEMPRE dentro de este
-// conjunto, así que una cabeza de nota o un resto de pentagrama igual sale
-// como alguna letra. Por eso el filtro real son CONF_MIN + CHORD_RE de abajo.
-const CHAR_WHITELIST = 'ABCDEFGMabdgijmnsu#/0123456789'
-
-// PSM 4 = "single column of text of variable sizes". Medido contra una hoja de
-// prueba con 16 acordes: PSM 4 los detecta los 16 sin basura; PSM 11 ("sparse
-// text", que parecía el modo natural para símbolos sueltos) detecta 11 y pierde
-// justamente los acordes de UNA letra —F, C, G—, que son los más frecuentes en
-// guitarra. Ver claude-docs/OCR-PARTITURA.md.
-const PSM_SINGLE_COLUMN = '4'
-
-// Confianza mínima por palabra (columna conf del TSV). En la hoja de prueba el
-// cifrado legítimo entró entre 73 y 97, y la basura que genera el pentagrama
-// entre 0 y 9: 40 deja margen cómodo de los dos lados. No conviene subirlo —
-// los acordes de una sola letra son los que menos confianza sacan.
-const CONF_MIN = 40
 
 // Los sufijos más largos van primero para que la alternancia del regex
 // prefiera "maj7" sobre "m" al matchear.
-const QUALITY_PATTERN = [...CHORD_QUALITIES]
-  .sort((a, b) => b.length - a.length)
-  .join('|')
+const QUALITY_PATTERN = [...CHORD_QUALITIES].sort((a, b) => b.length - a.length).join('|')
 
-// Un token solo cuenta como acorde si es exactamente fundamental + alteración
-// opcional + calidad conocida opcional + bajo invertido opcional.
-const CHORD_RE = new RegExp(
-  `^([A-G])([#b]?)(${QUALITY_PATTERN})?(/[A-G][#b]?)?$`
-)
+// Red de seguridad sobre la salida del modelo: un token solo pasa si es
+// fundamental + alteración opcional + calidad conocida opcional + bajo opcional.
+// Así nunca llega a la voz un sufijo que chordToSpanish no sabe narrar.
+const CHORD_RE = new RegExp(`^([A-G])([#b]?)(${QUALITY_PATTERN})?(/[A-G][#b]?)?$`)
 
-interface Word {
-  text: string
-  left: number
-  top: number
-  height: number
+// El vocabulario de sufijos sale de lib/chords.ts para que el prompt y el
+// narrador no se desincronicen nunca.
+const PROMPT = `Sos un lector de CIFRADO DE ACORDES para una app que usan músicos ciegos. El usuario no puede ver la partitura ni verificar tu respuesta: un acorde inventado es peor que uno omitido.
+
+TAREA: devolvé, en orden, los símbolos de acorde escritos en la imagen o PDF. Solo el cifrado: nada más.
+
+QUÉ ES CIFRADO (incluir):
+- Símbolos de acorde escritos sobre el pentagrama, sobre la letra de una canción o en una grilla de compases. Ejemplos: C, Am, F#m7, Bbmaj7, Dsus4, G/B, E7.
+- Cifrado latino (Do, Re, Mi, Fa, Sol, La, Si): convertilo a americano. Do=C, Re=D, Mi=E, Fa=F, Sol=G, La=A, Si=B. Ejemplo: "Lam" → "Am", "Sol7" → "G7", "Fa#m" → "F#m", "Sib" → "Bb".
+
+QUÉ NO ES CIFRADO (ignorar siempre):
+- Las notas del pentagrama, las claves, armaduras y compases (4/4, 3/4). NO deduzcas acordes a partir de las notas: si no hay símbolos de acorde escritos, devolvé la lista vacía.
+- Título, autor, letra de la canción, indicaciones de tempo, dinámicas (p, f, mf), digitaciones, números de traste o de tablatura, números de compás y de página.
+- Letras de ensayo o de sección (una "A" o "B" sola, en un recuadro o al inicio de una sección como "A:", "Intro", "Estribillo"). Una letra suelta dentro de un recuadro NO es un acorde.
+- Diagramas de acordes (grillas de cuerdas y trastes) y las listas de "acordes usados" al principio o al final de la hoja: son una leyenda, no la progresión. Solo cuenta el cifrado que aparece a lo largo de la música.
+- "N.C.", "%", barras de repetición, "x2", números romanos y números de sistema Nashville.
+
+ORDEN:
+- Orden de lectura: renglón por renglón de arriba hacia abajo y, dentro de cada renglón, de izquierda a derecha. Si hay varias páginas, en orden de página.
+- NO elimines repeticiones: si dice "Am Am F F", devolvé los cuatro. NO expandas barras de repetición ni "x2": transcribí lo escrito, una vez por cada vez que aparece.
+
+FORMATO DE CADA ACORDE (obligatorio):
+- Fundamental en mayúscula: A B C D E F G.
+- Alteración opcional: "#" para sostenido y "b" para bemol (convertí ♯ y ♭).
+- Sufijo opcional, SOLO uno de estos, escrito exactamente así: ${CHORD_QUALITIES.join(', ')}.
+- Bajo opcional: "/" + fundamental + alteración opcional. Ejemplo: "G/B", "D/F#".
+- Equivalencias: "−" o "mi" → "m"; "Δ" o "Δ7" → "maj7"; "°" → "dim"; "°7" → "dim7"; "+" → "aug".
+- Si el acorde lleva una extensión o alteración que no está en la lista (por ejemplo C7#9, Bm7b5, G6, Cadd11), quitá SOLO la parte que no está en la lista y conservá la fundamental y la calidad base: C7#9 → C7, Bm7b5 → Bm7, G6 → G, Cadd11 → C.
+- Sin espacios, sin paréntesis, sin texto adicional.
+
+DUDAS:
+- Si un símbolo está tapado, cortado o no se lee con seguridad, omitilo en vez de adivinarlo.
+- Si la imagen no tiene cifrado de acordes (por ejemplo, es solo un pentagrama, un texto o no es música), devolvé la lista vacía.`
+
+const RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    chords: { type: Type.ARRAY, items: { type: Type.STRING } },
+  },
+  required: ['chords'],
 }
 
-/** Parsea el TSV de Tesseract y descarta las palabras de baja confianza. */
-function parseTsv(tsv: string): Word[] {
-  const words: Word[] = []
+const READ_ERROR_MESSAGE =
+  'No se pudo analizar la partitura. Verificá que la imagen sea clara y que el cifrado de acordes esté visible sobre los pentagramas.'
 
-  // La primera línea es el encabezado de columnas.
-  for (const line of tsv.split('\n').slice(1)) {
-    const cols = line.split('\t')
-    if (cols.length < 12) continue
+/**
+ * Traduce el fallo de la API a un mensaje que el TTS pueda narrar tal cual.
+ * Sin esto el usuario escucharía un "error 429" que no le dice qué hacer.
+ */
+function messageForError(err: unknown): string {
+  const status = (err as { status?: number }).status
+  const text = err instanceof Error ? err.message : String(err)
 
-    const conf = Number(cols[10])
-    const text = cols[11]?.trim()
-    if (!text || !Number.isFinite(conf) || conf < CONF_MIN) continue
-
-    words.push({
-      text,
-      left: Number(cols[6]),
-      top: Number(cols[7]),
-      height: Number(cols[9]),
-    })
+  if (status === 429 || /quota|rate limit|RESOURCE_EXHAUSTED/i.test(text)) {
+    return 'Se alcanzó el límite de uso del servicio de lectura. Probá de nuevo en unos minutos.'
   }
-
-  return words
-}
-
-/**
- * Ordena las palabras en orden de lectura: por renglón (arriba->abajo) y,
- * dentro de cada renglón, de izquierda a derecha.
- *
- * Hace falta porque con PSM 11 Tesseract entrega los bloques dispersos en un
- * orden que no respeta la secuencia musical, y para un guitarrista el orden
- * de los acordes ES la información. La tolerancia de renglón se deriva de la
- * altura mediana de las palabras para no depender de la resolución de la foto.
- */
-function sortByReadingOrder(words: Word[]): Word[] {
-  if (words.length === 0) return []
-
-  const heights = words.map((w) => w.height).sort((a, b) => a - b)
-  const rowTolerance = heights[Math.floor(heights.length / 2)] || 1
-
-  const rows: Word[][] = []
-  for (const word of [...words].sort((a, b) => a.top - b.top)) {
-    const row = rows.find((r) => Math.abs(word.top - r[0].top) < rowTolerance)
-    if (row) row.push(word)
-    else rows.push([word])
+  if (status === 401 || status === 403 || /API key/i.test(text)) {
+    return 'El servicio de lectura de partituras no está configurado correctamente en el servidor.'
   }
-
-  return rows.flatMap((row) => row.sort((a, b) => a.left - b.left))
-}
-
-/**
- * Corrige el "7" leído como "/" al final del token, confusión observada en
- * imágenes de baja definición ("E7" → "E/", "A#m7" → "A#m/").
- *
- * Es seguro: un "/" final sin nota de bajo detrás nunca es un acorde válido,
- * así que la reescritura no puede corromper una lectura correcta — solo
- * recupera una que de otro modo se descartaría.
- */
-function fixTrailingSlash(token: string): string {
-  return token.endsWith('/') ? `${token.slice(0, -1)}7` : token
-}
-
-/**
- * Extrae los acordes válidos, en orden de lectura.
- *
- * No se deduplica: las repeticiones son parte real de la progresión (un
- * "Am Am F F" se toca así), y Tesseract emite cada palabra una sola vez en
- * el TSV, con lo cual no hay detecciones duplicadas que limpiar.
- */
-function extractChords(words: Word[]): string[] {
-  return sortByReadingOrder(words)
-    .map((word) => fixTrailingSlash(word.text))
-    .filter((token) => CHORD_RE.test(token))
-}
-
-/** Convierte la primera página de un PDF a PNG a 300 dpi para poder pasarla a OCR. */
-async function pdfToImage(pdfPath: string, prefix: string): Promise<string> {
-  await execFileAsync(
-    'pdftoppm',
-    ['-png', '-r', '300', '-singlefile', '-f', '1', '-l', '1', pdfPath, prefix],
-    { timeout: TIMEOUT_MS }
-  )
-  return `${prefix}.png`
+  if (/abort|timeout|ETIMEDOUT|fetch failed|ENOTFOUND/i.test(text)) {
+    return 'No se pudo conectar con el servicio de lectura. Verificá tu conexión a internet.'
+  }
+  if (status === 404 || /not available|NOT_FOUND/i.test(text)) {
+    return 'El modelo de lectura configurado ya no está disponible. Hay que actualizarlo en el servidor.'
+  }
+  return READ_ERROR_MESSAGE
 }
 
 export async function POST(req: NextRequest) {
-  const formData = await req.formData()
-  const imageFile = formData.get('image')
+  const apiKey = process.env.GEMINI_API_KEY
+  if (!apiKey) {
+    return NextResponse.json(
+      {
+        error:
+          'La lectura de partituras necesita conexión a internet y no está configurada en este servidor.',
+      },
+      { status: 503 }
+    )
+  }
 
+  // formData() tira si el request no viene como multipart; sin este guard, una
+  // petición malformada saldría como 500 en vez del 400 que corresponde.
+  let formData: FormData
+  try {
+    formData = await req.formData()
+  } catch {
+    return NextResponse.json({ error: 'Imagen no recibida' }, { status: 400 })
+  }
+
+  const imageFile = formData.get('image')
   if (!imageFile || !(imageFile instanceof File)) {
     return NextResponse.json({ error: 'Imagen no recibida' }, { status: 400 })
   }
 
+  // Gemini lee PDF directamente: ya no hace falta rasterizar con pdftoppm.
   const isPdf =
-    imageFile.type === 'application/pdf' ||
-    imageFile.name.toLowerCase().endsWith('.pdf')
-
-  const baseName = `score_${Date.now()}`
-  // La extensión de la imagen es irrelevante: Tesseract detecta el formato por
-  // la cabecera del archivo, no por el nombre. Se usa una fija en vez de la del
-  // archivo subido para no meter texto controlado por el usuario en una ruta.
-  // tmpdir() y no '/tmp' fijo: en Windows esa ruta no existe y el write falla con ENOENT.
-  const tmp = tmpdir()
-  const sourcePath = join(tmp, `${baseName}.${isPdf ? 'pdf' : 'img'}`)
-  const tsvPath = join(tmp, `${baseName}.tsv`)
-  // Tesseract agrega la extensión según el formato de salida pedido.
-  const tsvBase = join(tmp, baseName)
-  const cleanup = [sourcePath, tsvPath]
-
-  await writeFile(sourcePath, Buffer.from(await imageFile.arrayBuffer()))
+    imageFile.type === 'application/pdf' || imageFile.name.toLowerCase().endsWith('.pdf')
+  const mimeType = isPdf ? 'application/pdf' : imageFile.type || 'image/jpeg'
 
   try {
-    let ocrInput = sourcePath
-    if (isPdf) {
-      ocrInput = await pdfToImage(sourcePath, join(tmp, `${baseName}_page`))
-      cleanup.push(ocrInput)
-    }
-
-    await execFileAsync(
-      'tesseract',
-      [
-        ocrInput,
-        tsvBase,
-        '--psm', PSM_SINGLE_COLUMN,
-        '-c', `tessedit_char_whitelist=${CHAR_WHITELIST}`,
-        'tsv',
+    const ai = new GoogleGenAI({ apiKey })
+    const response = await ai.models.generateContent({
+      model: MODEL,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            createPartFromBase64(Buffer.from(await imageFile.arrayBuffer()).toString('base64'), mimeType),
+            { text: PROMPT },
+          ],
+        },
       ],
-      { timeout: TIMEOUT_MS }
-    )
-
-    const tsv = await readFile(tsvPath, 'utf-8')
-    const words = parseTsv(tsv)
-    const chords = extractChords(words)
-
-    return NextResponse.json({
-      chords,
-      rawText: words.map((w) => w.text).join(' '),
-    })
-  } catch {
-    return NextResponse.json(
-      {
-        error:
-          'No se pudo analizar la partitura. Verificá que la imagen sea clara y que el cifrado de acordes esté visible sobre los pentagramas.',
+      config: {
+        // temperature 0: la misma foto debería dar la misma lectura.
+        temperature: 0,
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+        httpOptions: { timeout: TIMEOUT_MS },
       },
-      { status: 500 }
-    )
-  } finally {
-    await Promise.all(cleanup.map((p) => unlink(p).catch(() => {})))
+    })
+
+    const parsed = JSON.parse(response.text ?? '{}') as { chords?: unknown }
+    const raw = Array.isArray(parsed.chords)
+      ? parsed.chords.filter((c): c is string => typeof c === 'string').map((c) => c.trim())
+      : []
+
+    // No se deduplica: las repeticiones son parte real de la progresión.
+    return NextResponse.json({
+      chords: raw.filter((c) => CHORD_RE.test(c)),
+      rawText: raw.join(' '),
+    })
+  } catch (err) {
+    return NextResponse.json({ error: messageForError(err) }, { status: 500 })
   }
 }

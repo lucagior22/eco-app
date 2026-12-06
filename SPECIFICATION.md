@@ -40,6 +40,8 @@ Backend (mismo contenedor):
 
 > **Implementado:** `/api/ocr` usa **Tesseract OCR** (binario del sistema vía `child_process`), no oemer. oemer es un OMR y no reconoce cifrado de acordes, que es lo que esta pantalla necesita leer. Ver DECISIONS.md, entrada "Tesseract con whitelist de cifrado".
 
+> **Implementado (2026-12-06):** Tesseract se reemplazó por **Gemini** (`@google/genai`), llamado desde `/api/ocr` sin `child_process`: Vercel no tiene binarios de sistema. Ver DECISIONS.md, entrada "`/partitura` pasa a Gemini".
+
 ---
 
 ## 3. Estructura de archivos

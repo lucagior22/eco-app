@@ -37,7 +37,7 @@ export default function ScoreUpload({ onFile, onError, isLoading }: ScoreUploadP
       // Se pide resolución alta explícita, igual que hooks/useCamera.ts: sin esto el navegador
       // entrega un stream de baja resolución (ej. 640x480) y `captureFrame` manda ese frame tal
       // cual al OCR. Una hoja A4 a 640x480 deja cada letra del cifrado en 6-8 px de alto, muy por
-      // debajo de los ~20-30 px que Tesseract necesita: el camino de foto no puede funcionar.
+      // debajo de los ~20-30 px que necesitaba Tesseract; el modelo actual también lee mejor con más resolución.
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'environment',
